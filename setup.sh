@@ -26,13 +26,22 @@ TEMPLATE_URL="https://github.com/Sikarugir-App/Template/releases/download/v1.0/$
 ENGINE_SHA256="fc82109b0f5135be2972fcbb313607ccb9f595301c0c3631ab046ee8220a3c39"
 TEMPLATE_SHA256="dd0778f7b553d63df9b0f4e2cda3f3c6c005aabb75588c84d604afe80cdedbb9"
 
-RESOLUTION="1920x1080"
+# Empty means "derive from the display" once the probe is loaded; a hardcoded
+# default cannot know whether this Mac even has a mode of that size.
+RESOLUTION=""
 GAME_SRC=""
 WSFIX_SRC=""
 FORCE=0
 SKIP_VERIFY=0
+LIST_MODES=0
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Knows which resolutions this display can actually go fullscreen at.
+if [ -f "$SELF_DIR/lib/display.sh" ]; then
+  # shellcheck source=lib/display.sh
+  source "$SELF_DIR/lib/display.sh"
+fi
 
 # ---------------------------------------------------------------------- helpers
 c_reset=$'\033[0m'; c_bold=$'\033[1m'; c_red=$'\033[31m'
@@ -58,7 +67,10 @@ ${c_bold}Required${c_reset}
                         get these files from Steam on a Mac using steamcmd.
 
 ${c_bold}Options${c_reset}
-  --resolution <WxH>    Render resolution. Default: $RESOLUTION
+  --resolution <WxH>    Render resolution. Must be a mode this display
+                        actually supports (see --list-modes). Defaults to the
+                        widest supported mode up to 1920 wide.
+  --list-modes          Print the display modes available on this Mac and exit.
   --widescreen-dir <p>  Install a widescreen fix from this directory.
                         Expects d3d8.dll, h3w.dll and h3.ini. Not bundled; see README.
   --install-root <path> Where to put the prefix and engines. Default: $INSTALL_ROOT
@@ -82,14 +94,49 @@ while [ $# -gt 0 ]; do
     --install-root)   INSTALL_ROOT="${2:-}"; GAMEDIR="$INSTALL_ROOT/HitmanContracts"; ENGDIR="$INSTALL_ROOT/.engines"; shift 2 ;;
     --force)          FORCE=1; shift ;;
     --skip-verify)    SKIP_VERIFY=1; shift ;;
+    --list-modes)     LIST_MODES=1; shift ;;
     -h|--help)        usage; exit 0 ;;
     *)                die "unknown argument: $1  (try --help)" ;;
   esac
 done
 
-[ -n "$RESOLUTION" ] || die "--resolution needs a value like 1920x1080"
+if [ "$LIST_MODES" = "1" ]; then
+  if ! command -v hc_display_modes >/dev/null 2>&1; then
+    die "lib/display.sh not found next to setup.sh"
+  fi
+  printf 'Display modes available on this Mac:\n'
+  hc_display_modes | sed 's/^/  /'
+  printf '\nDefault without --resolution: %s\n' "$(hc_default_mode)"
+  exit 0
+fi
+
+# No --resolution? Ask the display instead of assuming 1920x1080 exists.
+if [ -z "$RESOLUTION" ]; then
+  if command -v hc_default_mode >/dev/null 2>&1; then
+    RESOLUTION="$(hc_default_mode)"
+    info "no --resolution given; using this display's $RESOLUTION"
+  else
+    RESOLUTION="1280x800"
+    warn "lib/display.sh missing; falling back to $RESOLUTION"
+  fi
+fi
+
 printf '%s' "$RESOLUTION" | grep -qE '^[0-9]{3,5}x[0-9]{3,5}$' \
   || die "--resolution must look like 1920x1080, got: $RESOLUTION"
+
+# A resolution the display has no mode for fails the fullscreen switch and takes
+# D3D device creation down with it, so catch it now rather than at first launch.
+if command -v hc_mode_available >/dev/null 2>&1; then
+  rc=0; hc_mode_available "$RESOLUTION" || rc=$?
+  case "$rc" in
+    1) die "this display has no $RESOLUTION mode, so the game cannot go fullscreen at
+       that size. Available modes:
+$(hc_display_modes | sed 's/^/         /')
+
+       Pick one with --resolution, or run ./setup.sh --list-modes." ;;
+    2) warn "could not read this display's mode list; not verifying $RESOLUTION" ;;
+  esac
+fi
 
 # -------------------------------------------------------------------- preflight
 step "Checking the machine"
@@ -329,6 +376,11 @@ if [ -f "$SELF_DIR/play.sh" ]; then
   ok "$GAMEDIR/play.sh"
 else
   warn "play.sh not found next to setup.sh; launcher not installed"
+fi
+# play.sh re-checks the mode at launch, since displays change after setup runs.
+if [ -f "$SELF_DIR/lib/display.sh" ]; then
+  cp -a "$SELF_DIR/lib/display.sh" "$GAMEDIR/display.sh"
+  ok "$GAMEDIR/display.sh"
 fi
 
 printf '\n%sDone.%s Launch the game with:\n\n    %s%s/play.sh%s\n\n' \

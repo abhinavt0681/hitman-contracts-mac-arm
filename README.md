@@ -20,6 +20,7 @@ handled automatically:
 | --- | --- | --- |
 | Mouse look works, **clicks do nothing** | The game drives input through DirectInput8. With `UseDirectInputMouse` unset, its fallback path never receives mouse button state under Wine. | `UseDirectInputMouse 1` and `UseDirectInputKeyboard 1` added to `HitmanContracts.ini`. Must be `1`, not `0`. |
 | Mouse/keyboard rebinds don't stick | `HitmanContracts.cfg` holds the bindings and the game does **not** recreate it if deleted. | A minimal valid `.cfg` is written if absent. |
+| Game won't start, log shows `No matching mode found WxHx32` | Fullscreen asks macOS to switch to a mode the display does not have. A 16:10 Retina panel has **no 16:9 modes at all**, so a 1920x1080 setting fails the mode switch, and D3D device creation dies with it (`hr 0x8876086a`). | Resolution defaults to a mode the display actually reports; `setup.sh` rejects an unavailable one, and `play.sh` falls back to a virtual desktop. |
 | Game won't start when a widescreen fix is installed | `h3.ini` and `HitmanContracts.ini` disagree on resolution. | Both are written to the same `--resolution`. |
 | Game won't start as 32-bit at all | Contracts is a 32-bit DX8 binary; most current Wine builds dropped 32-bit support on macOS. | Uses the `WineCX32Bit` (`wine32on64`) engine, which still runs 32-bit code. |
 
@@ -67,7 +68,9 @@ Options:
 
 ```
 --game-dir <path>       Your Windows copy of the game (must hold HitmanContracts.exe)
---resolution <WxH>      Render resolution. Default: 1920x1080
+--resolution <WxH>      Render resolution. Must be a mode this display supports.
+                        Default: widest supported mode up to 1920 wide.
+--list-modes            Print this Mac's available display modes and exit
 --widescreen-dir <p>    Install a widescreen fix from this directory (see below)
 --install-root <path>   Where the prefix and engine live. Default: ~/Games
 --force                 Rebuild over an existing prefix
@@ -80,7 +83,13 @@ Options:
 ~/Games/HitmanContracts/play.sh                     # fullscreen
 ~/Games/HitmanContracts/play.sh --windowed          # 1280x720 window
 ~/Games/HitmanContracts/play.sh --windowed 1600x900 # custom size
+~/Games/HitmanContracts/play.sh --force-fullscreen  # skip the display-mode check
 ```
+
+`play.sh` re-checks the configured resolution against the display every launch, because
+the display can change after setup — plugging in an external monitor replaces the mode
+list. If the mode is gone it runs in a same-size virtual desktop and tells you what to
+re-run, instead of dying inside D3D.
 
 ## Widescreen fix (optional)
 
@@ -110,6 +119,7 @@ After setup:
 └── HitmanContracts/
     ├── env.sh                   generated environment
     ├── play.sh                  launcher
+    ├── display.sh               display-mode probe used by play.sh
     └── prefix/                  the Wine prefix
         └── drive_c/Games/HitmanContracts/
 ```
@@ -123,6 +133,25 @@ grep UseDirectInput ~/Games/HitmanContracts/prefix/drive_c/Games/HitmanContracts
 ```
 
 Expect `UseDirectInputMouse 1` and `UseDirectInputKeyboard 1`. The value must be `1`.
+
+**Game won't start at all / exits instantly.** Check the resolution against the modes
+this display really has:
+
+```sh
+./setup.sh --list-modes
+grep ^Resolution ~/Games/HitmanContracts/prefix/drive_c/Games/HitmanContracts/HitmanContracts.ini
+```
+
+If the configured resolution is not in that list, fullscreen cannot work — the Wine log
+shows `No matching mode found ...` followed by `d3d8_CreateDevice Failed to initialize
+device, hr 0x8876086a`. Re-run setup with a mode that exists:
+
+```sh
+./setup.sh --game-dir <path> --resolution 1920x1200 --force
+```
+
+Note that modes are listed in *points*, not pixels: on a 2560x1664 panel the usable
+fullscreen mode is the one reported as 1920x1200, and there is no 1920x1080 at all.
 
 **Game exits a few seconds after starting.** If you launched it from a script, a
 background shell, or anything that doesn't give the window focus, the game reaches its
